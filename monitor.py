@@ -26,7 +26,7 @@ STATE_FILE = "seen_alerts.json"
 def fetch_json(url, timeout=20, retries=3):
     for attempt in range(retries):
         try:
-            r = requests.get(url, timeout=timeout, headers={"User-Agent": "Cumbria-EWS/2.4"})
+            r = requests.get(url, timeout=timeout, headers={"User-Agent": "Cumbria-EWS/2.5"})
             r.raise_for_status()
             return r.json()
         except Exception as e:
@@ -56,6 +56,9 @@ def save_state(state):
 def get_telemetry_and_tripwires(state):
     context = []
     tripwires = []
+    now_utc = datetime.now(timezone.utc)
+    # 6-hour cooldown block prevents repeated fail-safe alerts during prolonged storms
+    six_hour_block = f"{now_utc.strftime('%Y%m%d')}-B{now_utc.hour // 6}"
 
     # 1. Sellafield Wind & Cockermouth Weather (with automatic retry & sea-level pressure)
     url = "https://api.open-meteo.com/v1/forecast?latitude=54.42,54.66&longitude=-3.50,-3.41&current=wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl&wind_speed_unit=mph"
@@ -73,10 +76,10 @@ def get_telemetry_and_tripwires(state):
         else:
             wind_status = f"Blowing away from Cockermouth ({speed} mph)"
         context.append(f"Sellafield Wind: {wind_status}\nLocal Weather: Gusts {gusts} mph, Pressure {pressure} hPa")
-        if gusts >= 50:
-            tripwires.append((f"TRIP-GUST-{datetime.now(timezone.utc).strftime('%Y%m%d%H')}", f"[TELEMETRY TRIPWIRE] Severe wind gusts at CA13 0ZQ: {gusts} mph"))
-        if pressure < 970:
-            tripwires.append((f"TRIP-PRESS-{datetime.now(timezone.utc).strftime('%Y%m%d%H')}", f"[TELEMETRY TRIPWIRE] Deep low pressure at CA13 0ZQ: {pressure} hPa"))
+        if gusts >= 65:
+            tripwires.append((f"TRIP-GUST-{six_hour_block}", f"[TELEMETRY TRIPWIRE] Severe storm wind gusts at CA13 0ZQ: {gusts} mph"))
+        if pressure < 965:
+            tripwires.append((f"TRIP-PRESS-{six_hour_block}", f"[TELEMETRY TRIPWIRE] Deep low pressure at CA13 0ZQ: {pressure} hPa"))
     except Exception:
         context.append("Weather sensor: Temporarily busy (will re-check in 15 mins)")
 
@@ -91,7 +94,7 @@ def get_telemetry_and_tripwires(state):
     prev_levels = state.get("river_levels", {})
     new_levels = dict(prev_levels)
     levels = []
-    hour_stamp = datetime.now(timezone.utc).strftime('%Y%m%d%H')
+    hour_stamp = now_utc.strftime('%Y%m%d%H')
 
     for name, (st_id, threshold) in stations.items():
         try:
@@ -108,7 +111,7 @@ def get_telemetry_and_tripwires(state):
                     delta_str = f" (+{delta:.2f}m)" if delta >= 0.05 else ""
                     levels.append(f"{name}: {val:.2f}m{delta_str} ({status})")
                     if val >= threshold:
-                        tripwires.append((f"TRIP-RIVER-{st_id}-{hour_stamp}", f"[RIVER SURGE TRIPWIRE] {name} has reached {val:.2f}m (Flood threshold: {threshold}m)"))
+                        tripwires.append((f"TRIP-RIVER-{st_id}-{six_hour_block}", f"[RIVER SURGE TRIPWIRE] {name} has reached {val:.2f}m (Flood threshold: {threshold}m)"))
                     elif delta >= 0.20:
                         tripwires.append((f"TRIP-RISE-{st_id}-{hour_stamp}", f"[RAPID RISE TRIPWIRE] {name} surged by +{delta:.2f}m since last check (Current: {val:.2f}m)"))
                     break
@@ -125,7 +128,7 @@ def get_telemetry_and_tripwires(state):
         kp_status = "STORM WARNING" if latest_kp >= 7.0 else "Calm"
         context.append(f"Space Weather: {kp_status} (Kp {latest_kp})")
         if latest_kp >= 7.0:
-            tripwires.append((f"TRIP-KP-{datetime.now(timezone.utc).strftime('%Y%m%d')}", f"[SPACE WEATHER TRIPWIRE] Severe Geomagnetic Storm in progress (Kp {latest_kp}). Risk to rural grid and GPS."))
+            tripwires.append((f"TRIP-KP-{now_utc.strftime('%Y%m%d')}", f"[SPACE WEATHER TRIPWIRE] Severe Geomagnetic Storm in progress (Kp {latest_kp}). Risk to rural grid and GPS."))
     except Exception:
         pass
 
@@ -183,7 +186,7 @@ def main():
     # 1. Fetch RSS Feeds with strict 15-second network timeout protection
     for source, url in FEEDS.items():
         try:
-            r = requests.get(url, timeout=15, headers={"User-Agent": "Cumbria-EWS/2.4"})
+            r = requests.get(url, timeout=15, headers={"User-Agent": "Cumbria-EWS/2.5"})
             r.raise_for_status()
             feed = feedparser.parse(r.content)
             for entry in feed.entries[:4]:
@@ -242,9 +245,12 @@ def main():
     )
 
     try:
-        client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+        client = genai.Client(
+            api_key=os.environ["GEMINI_API_KEY"],
+            http_options=types.HttpOptions(timeout=45000)
+        )
         response = None
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 response = client.models.generate_content(
                     model="gemini-2.5-flash",
@@ -256,9 +262,9 @@ def main():
                 )
                 break
             except Exception as api_err:
-                if attempt == 1:
+                if attempt == 2:
                     raise api_err
-                time.sleep(3)
+                time.sleep(3 * (attempt + 1))
 
         clean_json = response.text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         result = json.loads(clean_json)
