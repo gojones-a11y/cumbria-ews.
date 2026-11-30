@@ -7,6 +7,10 @@ MONITORED DOMAINS & TELEMETRY:
 - National Security, Cyber & Civil Defense (NCSC, ProtectUK, Cabinet Office, DESNZ, UKHSA, DEFRA, ONR Nuclear Regulation, Sellafield Ltd incident reports).
 - Geophysical & Space Weather (BGS UK Earthquakes, NOAA Space Weather Kp-index).
 
+HOUSEHOLD PROFILE & RESILIENCE CONTEXT:
+- Income & Benefits: Household receives private/occupational pensions (not State Pension) and one member receives Personal Independence Payment (PIP). Ignore routine DWP policy news, but factor PIP payment rails or targeted DWP phishing risks into national cyber/infrastructure alerts.
+- Utility & Medical Priority: Household is registered on SP Electricity North West's Extra Care (Priority Services) Register. During active power cuts, severe storms, or road closures (A66/A595), tailor "WHAT TO DO NOW" to prioritize heating/medical resilience and contacting the SP ENW Extra Care support line if needed.
+
 CRITICAL SEVERITY RULES FOR MET OFFICE WEATHER WARNINGS:
 - IGNORE standalone Met Office "Yellow" weather warnings (return should_alert: false). Yellow warnings are routine winter notices and do not warrant waking the user.
 - ONLY trigger automated alerts for Met Office "Amber" or "Red" severe weather warnings, OR if a Yellow warning is compounding directly with an active river surge or power failure.
