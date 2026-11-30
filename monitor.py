@@ -18,21 +18,23 @@ FEEDS = {
     "DEFRA Animal/Bio": "https://www.gov.uk/government/organisations/department-for-environment-food-rural-affairs.atom",
     "Cabinet Office Crisis": "https://www.gov.uk/government/organisations/cabinet-office.atom",
     "DESNZ Energy Security": "https://www.gov.uk/government/organisations/department-for-energy-security-and-net-zero.atom",
-    "BGS UK Earthquakes": "https://earthquakes.bgs.ac.uk/feeds/MhSeismology.xml"
+    "BGS UK Earthquakes": "https://quakes.bgs.ac.uk/feeds/MhSeismology.xml"
 }
 
 STATE_FILE = "seen_alerts.json"
 
+
 def fetch_json(url, timeout=20, retries=3):
     for attempt in range(retries):
         try:
-            r = requests.get(url, timeout=timeout, headers={"User-Agent": "Cumbria-EWS/2.5"})
+            r = requests.get(url, timeout=timeout, headers={"User-Agent": "Cumbria-EWS/2.6"})
             r.raise_for_status()
             return r.json()
         except Exception as e:
             if attempt == retries - 1:
                 raise e
             time.sleep(2)
+
 
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -47,43 +49,85 @@ def load_state():
             pass
     return {"seen": [], "recent_log": [], "last_heartbeat": "", "river_levels": {}}
 
+
 def save_state(state):
     state["seen"] = state["seen"][-600:]
     state["recent_log"] = state["recent_log"][-25:]
     with open(STATE_FILE, "w") as f:
         json.dump(state, f, indent=2)
 
+
 def get_telemetry_and_tripwires(state):
     context = []
     tripwires = []
     now_utc = datetime.now(timezone.utc)
-    # 6-hour cooldown block prevents repeated fail-safe alerts during prolonged storms
+    hour_stamp = now_utc.strftime("%Y%m%d%H")
     six_hour_block = f"{now_utc.strftime('%Y%m%d')}-B{now_utc.hour // 6}"
 
-    # 1. Sellafield Wind & Cockermouth Weather (with automatic retry & sea-level pressure)
-    url = "https://api.open-meteo.com/v1/forecast?latitude=54.42,54.66&longitude=-3.50,-3.41&current=wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl&wind_speed_unit=mph"
+    # 1. Sellafield Plume Vector (Coastal) & CA13 0ZQ Inland Weather (Met Office 1.5km UKV)
+    url = (
+        "https://api.open-meteo.com/v1/forecast"
+        "?latitude=54.42,54.66&longitude=-3.50,-3.41"
+        "&current=wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl"
+        "&wind_speed_unit=mph&models=ukmo_seamless"
+    )
     try:
         data = fetch_json(url, timeout=20, retries=3)
         sf = data[0].get("current", {})
         ck = data[1].get("current", {})
-        speed = sf.get("wind_speed_10m", 0)
-        direction = sf.get("wind_direction_10m", 0)
-        gusts = ck.get("wind_gusts_10m", 0)
-        pressure = ck.get("pressure_msl", 1013)
-        eta_mins = round((17.5 / speed) * 60) if speed > 1 else 999
-        if 165 <= direction <= 220:
-            wind_status = f"BLOWING TOWARD COCKERMOUTH ({speed} mph, ~{eta_mins}m travel time)"
+        sf_speed = sf.get("wind_speed_10m", 0)
+        sf_dir = sf.get("wind_direction_10m", 0)
+        ck_gusts = ck.get("wind_gusts_10m", 0)
+        ck_pressure = ck.get("pressure_msl", 1013)
+        eta_mins = round((17.5 / sf_speed) * 60) if sf_speed > 1 else 999
+
+        if 165 <= sf_dir <= 220:
+            plume_status = f"BLOWING TOWARD COCKERMOUTH ({sf_speed} mph, ~{eta_mins}m travel time)"
         else:
-            wind_status = f"Blowing away from Cockermouth ({speed} mph)"
-        context.append(f"Sellafield Wind: {wind_status}\nLocal Weather: Gusts {gusts} mph, Pressure {pressure} hPa")
-        if gusts >= 65:
-            tripwires.append((f"TRIP-GUST-{six_hour_block}", f"[TELEMETRY TRIPWIRE] Severe storm wind gusts at CA13 0ZQ: {gusts} mph"))
-        if pressure < 965:
-            tripwires.append((f"TRIP-PRESS-{six_hour_block}", f"[TELEMETRY TRIPWIRE] Deep low pressure at CA13 0ZQ: {pressure} hPa"))
+            plume_status = f"Blowing away from Cockermouth ({sf_speed} mph)"
+
+        context.append(
+            f"Sellafield Plume Vector (Coastal): {plume_status}\n"
+            f"CA13 0ZQ Inland Weather (Met Office UKV): Gusts {ck_gusts} mph, Pressure {ck_pressure} hPa"
+        )
+        # Wind gusts are passed strictly as AI context; severe wind alerts rely on Met Office NW & ENWL power cuts.
+        if ck_pressure < 965:
+            tripwires.append((f"TRIP-PRESS-{six_hour_block}", f"[TELEMETRY TRIPWIRE] Deep low pressure at CA13 0ZQ: {ck_pressure} hPa"))
     except Exception:
         context.append("Weather sensor: Temporarily busy (will re-check in 15 mins)")
 
-    # 2. Upstream & Town River Gauges / Hard Flood & Velocity Tripwires
+    # 2. Upstream Fell Rain Gauges (15-min EA tipping-bucket sensors feeding Cocker & Derwent)
+    rain_stations = {
+        "Honister (Headwaters)": "577201",
+        "Cornhow (Cocker Valley)": "576401",
+        "Force Crag Mine (Coledale)": "576801"
+    }
+    rain_summaries = []
+    for r_name, r_id in rain_stations.items():
+        try:
+            r_url = f"https://environment.data.gov.uk/flood-monitoring/id/stations/{r_id}/readings?_sorted&_limit=12"
+            r_data = fetch_json(r_url, timeout=15, retries=2)
+            vals = [
+                float(item["value"])
+                for item in r_data.get("items", [])
+                if item.get("value") is not None
+            ]
+            if vals:
+                rain_1h = sum(vals[:4])    # 4 x 15-min intervals = 1 hour
+                rain_3h = sum(vals[:12])   # 12 x 15-min intervals = 3 hours
+                r_flag = "HEAVY" if (rain_1h >= 15.0 or rain_3h >= 30.0) else "Normal"
+                rain_summaries.append(f"{r_name}: {rain_1h:.1f}mm/1h, {rain_3h:.1f}mm/3h ({r_flag})")
+                if rain_1h >= 15.0 or rain_3h >= 30.0:
+                    tripwires.append((
+                        f"TRIP-RAIN-{r_id}-{six_hour_block}",
+                        f"[UPSTREAM RAINFALL TRIPWIRE] Heavy fell rainfall at {r_name}: {rain_1h:.1f}mm in 1h ({rain_3h:.1f}mm in 3h)"
+                    ))
+        except Exception:
+            pass
+    if rain_summaries:
+        context.append("Upstream Fell Rainfall: " + " | ".join(rain_summaries))
+
+    # 3. Upstream & Town River Gauges (Verified 15-min Stage Measures & Velocity Tracking)
     stations = {
         "Cocker (Scalehill Upstream)": ("751612", 0.97),
         "Bassenthwaite Lake (Castle Howe)": ("751020", 2.07),
@@ -94,45 +138,51 @@ def get_telemetry_and_tripwires(state):
     prev_levels = state.get("river_levels", {})
     new_levels = dict(prev_levels)
     levels = []
-    hour_stamp = now_utc.strftime('%Y%m%d%H')
 
     for name, (st_id, threshold) in stations.items():
         try:
-            r = fetch_json(f"https://environment.data.gov.uk/flood-monitoring/id/stations/{st_id}/measures", timeout=15, retries=2)
-            for m in r.get("items", []):
-                if m.get("parameter") != "level":
-                    continue
-                val = m.get("latestReading", {}).get("value")
-                if val is not None:
-                    prev_val = prev_levels.get(st_id)
-                    delta = (val - prev_val) if prev_val is not None else 0.0
-                    new_levels[st_id] = val
-                    status = "HIGH" if val >= threshold else ("SURGING" if delta >= 0.20 else "Normal")
-                    delta_str = f" (+{delta:.2f}m)" if delta >= 0.05 else ""
-                    levels.append(f"{name}: {val:.2f}m{delta_str} ({status})")
-                    if val >= threshold:
-                        tripwires.append((f"TRIP-RIVER-{st_id}-{six_hour_block}", f"[RIVER SURGE TRIPWIRE] {name} has reached {val:.2f}m (Flood threshold: {threshold}m)"))
-                    elif delta >= 0.20:
-                        tripwires.append((f"TRIP-RISE-{st_id}-{hour_stamp}", f"[RAPID RISE TRIPWIRE] {name} surged by +{delta:.2f}m since last check (Current: {val:.2f}m)"))
-                    break
+            measure_url = f"https://environment.data.gov.uk/flood-monitoring/id/measures/{st_id}-level-stage-i-15_min-m"
+            r = fetch_json(measure_url, timeout=15, retries=2)
+            val = r.get("items", {}).get("latestReading", {}).get("value")
+            if val is not None:
+                prev_val = prev_levels.get(st_id)
+                delta = (val - prev_val) if prev_val is not None else 0.0
+                new_levels[st_id] = val
+                status = "HIGH" if val >= threshold else ("SURGING" if delta >= 0.20 else "Normal")
+                delta_str = f" (+{delta:.2f}m)" if delta >= 0.05 else ""
+                levels.append(f"{name}: {val:.2f}m{delta_str} ({status})")
+                if val >= threshold:
+                    tripwires.append((
+                        f"TRIP-RIVER-{st_id}-{six_hour_block}",
+                        f"[RIVER SURGE TRIPWIRE] {name} has reached {val:.2f}m (Flood threshold: {threshold}m)"
+                    ))
+                elif delta >= 0.20:
+                    tripwires.append((
+                        f"TRIP-RISE-{st_id}-{hour_stamp}",
+                        f"[RAPID RISE TRIPWIRE] {name} surged by +{delta:.2f}m in 15 mins (Current: {val:.2f}m)"
+                    ))
         except Exception:
             pass
     state["river_levels"] = new_levels
     if levels:
         context.append("Rivers & Catchment: " + " | ".join(levels))
 
-    # 3. NOAA Space Weather / Solar Storm Kp-Index
+    # 4. NOAA Space Weather / Solar Storm Kp-Index
     try:
         kp_data = fetch_json("https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json", timeout=15, retries=2)
         latest_kp = float(kp_data[-1][1])
         kp_status = "STORM WARNING" if latest_kp >= 7.0 else "Calm"
         context.append(f"Space Weather: {kp_status} (Kp {latest_kp})")
         if latest_kp >= 7.0:
-            tripwires.append((f"TRIP-KP-{now_utc.strftime('%Y%m%d')}", f"[SPACE WEATHER TRIPWIRE] Severe Geomagnetic Storm in progress (Kp {latest_kp}). Risk to rural grid and GPS."))
+            tripwires.append((
+                f"TRIP-KP-{now_utc.strftime('%Y%m%d')}",
+                f"[SPACE WEATHER TRIPWIRE] Severe Geomagnetic Storm in progress (Kp {latest_kp}). Risk to rural grid and GPS."
+            ))
     except Exception:
         pass
 
     return "\n".join(context), tripwires
+
 
 def get_enwl_power_cuts():
     url = "https://electricitynorthwest.opendatasoft.com/api/explore/v2.1/catalog/datasets/sp-enw-live-neop/records?limit=50"
@@ -152,6 +202,7 @@ def get_enwl_power_cuts():
     except Exception:
         pass
     return alerts
+
 
 def get_cumbria_floods():
     url = "https://environment.data.gov.uk/flood-monitoring/id/floods?county=Cumbria"
@@ -174,9 +225,11 @@ def get_cumbria_floods():
         pass
     return all_alerts, local_critical
 
+
 def send_ntfy(topic, title, message, priority="default"):
     headers = {"Title": title.encode("utf-8"), "Priority": priority, "Tags": "warning,uk"}
     requests.post(f"https://ntfy.sh/{topic}", data=message.encode("utf-8"), headers=headers, timeout=15)
+
 
 def main():
     state = load_state()
@@ -186,7 +239,7 @@ def main():
     # 1. Fetch RSS Feeds with strict 15-second network timeout protection
     for source, url in FEEDS.items():
         try:
-            r = requests.get(url, timeout=15, headers={"User-Agent": "Cumbria-EWS/2.5"})
+            r = requests.get(url, timeout=15, headers={"User-Agent": "Cumbria-EWS/2.6"})
             r.raise_for_status()
             feed = feedparser.parse(r.content)
             for entry in feed.entries[:4]:
@@ -289,6 +342,7 @@ def main():
     state["seen"] = list(seen)
     save_state(state)
 
+
 if __name__ == "__main__":
     main()
-                
+            
