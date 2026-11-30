@@ -24,10 +24,10 @@ FEEDS = {
 STATE_FILE = "seen_alerts.json"
 
 
-def fetch_json(url, timeout=20, retries=3):
+def fetch_json(url, timeout=15, retries=3):
     for attempt in range(retries):
         try:
-            r = requests.get(url, timeout=timeout, headers={"User-Agent": "Cumbria-EWS/2.6"})
+            r = requests.get(url, timeout=timeout, headers={"User-Agent": "Cumbria-EWS/2.7"})
             r.raise_for_status()
             return r.json()
         except Exception as e:
@@ -64,15 +64,15 @@ def get_telemetry_and_tripwires(state):
     hour_stamp = now_utc.strftime("%Y%m%d%H")
     six_hour_block = f"{now_utc.strftime('%Y%m%d')}-B{now_utc.hour // 6}"
 
-    # 1. Sellafield Plume Vector (Coastal) & CA13 0ZQ Inland Weather (Met Office 1.5km UKV)
+    # 1. Sellafield Plume Vector (Coastal) & CA13 0ZQ Inland Weather
     url = (
         "https://api.open-meteo.com/v1/forecast"
         "?latitude=54.42,54.66&longitude=-3.50,-3.41"
         "&current=wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl"
-        "&wind_speed_unit=mph&models=ukmo_seamless"
+        "&wind_speed_unit=mph"
     )
     try:
-        data = fetch_json(url, timeout=20, retries=3)
+        data = fetch_json(url, timeout=15, retries=3)
         sf = data[0].get("current", {})
         ck = data[1].get("current", {})
         sf_speed = sf.get("wind_speed_10m", 0)
@@ -88,9 +88,8 @@ def get_telemetry_and_tripwires(state):
 
         context.append(
             f"Sellafield Plume Vector (Coastal): {plume_status}\n"
-            f"CA13 0ZQ Inland Weather (Met Office UKV): Gusts {ck_gusts} mph, Pressure {ck_pressure} hPa"
+            f"CA13 0ZQ Inland Weather: Gusts {ck_gusts} mph, Pressure {ck_pressure} hPa"
         )
-        # Wind gusts are passed strictly as AI context; severe wind alerts rely on Met Office NW & ENWL power cuts.
         if ck_pressure < 965:
             tripwires.append((f"TRIP-PRESS-{six_hour_block}", f"[TELEMETRY TRIPWIRE] Deep low pressure at CA13 0ZQ: {ck_pressure} hPa"))
     except Exception:
@@ -106,15 +105,15 @@ def get_telemetry_and_tripwires(state):
     for r_name, r_id in rain_stations.items():
         try:
             r_url = f"https://environment.data.gov.uk/flood-monitoring/id/stations/{r_id}/readings?_sorted&_limit=12"
-            r_data = fetch_json(r_url, timeout=15, retries=2)
+            r_data = fetch_json(r_url, timeout=12, retries=2)
             vals = [
                 float(item["value"])
                 for item in r_data.get("items", [])
                 if item.get("value") is not None
             ]
             if vals:
-                rain_1h = sum(vals[:4])    # 4 x 15-min intervals = 1 hour
-                rain_3h = sum(vals[:12])   # 12 x 15-min intervals = 3 hours
+                rain_1h = sum(vals[:4])
+                rain_3h = sum(vals[:12])
                 r_flag = "HEAVY" if (rain_1h >= 15.0 or rain_3h >= 30.0) else "Normal"
                 rain_summaries.append(f"{r_name}: {rain_1h:.1f}mm/1h, {rain_3h:.1f}mm/3h ({r_flag})")
                 if rain_1h >= 15.0 or rain_3h >= 30.0:
@@ -142,7 +141,7 @@ def get_telemetry_and_tripwires(state):
     for name, (st_id, threshold) in stations.items():
         try:
             measure_url = f"https://environment.data.gov.uk/flood-monitoring/id/measures/{st_id}-level-stage-i-15_min-m"
-            r = fetch_json(measure_url, timeout=15, retries=2)
+            r = fetch_json(measure_url, timeout=12, retries=2)
             val = r.get("items", {}).get("latestReading", {}).get("value")
             if val is not None:
                 prev_val = prev_levels.get(st_id)
@@ -169,7 +168,7 @@ def get_telemetry_and_tripwires(state):
 
     # 4. NOAA Space Weather / Solar Storm Kp-Index
     try:
-        kp_data = fetch_json("https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json", timeout=15, retries=2)
+        kp_data = fetch_json("https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json", timeout=12, retries=2)
         latest_kp = float(kp_data[-1][1])
         kp_status = "STORM WARNING" if latest_kp >= 7.0 else "Calm"
         context.append(f"Space Weather: {kp_status} (Kp {latest_kp})")
@@ -188,7 +187,7 @@ def get_enwl_power_cuts():
     url = "https://electricitynorthwest.opendatasoft.com/api/explore/v2.1/catalog/datasets/sp-enw-live-neop/records?limit=50"
     alerts = []
     try:
-        r = fetch_json(url, timeout=15, retries=2)
+        r = fetch_json(url, timeout=12, retries=2)
         for rec in r.get("results", []):
             pc = str(rec.get("postcode", ""))
             volt = str(rec.get("voltagelevel", "LV"))
@@ -210,7 +209,7 @@ def get_cumbria_floods():
     local_critical = []
     local_keywords = ("cocker", "derwent", "cockermouth", "bassenthwaite", "keswick", "workington", "marron", "crummock", "buttermere", "allerdale")
     try:
-        r = fetch_json(url, timeout=15, retries=2)
+        r = fetch_json(url, timeout=12, retries=2)
         for item in r.get("items", []):
             sev = item.get("severityLevel", 4)
             if sev <= 3:
@@ -236,10 +235,10 @@ def main():
     seen = set(state["seen"])
     new_entries = []
 
-    # 1. Fetch RSS Feeds with strict 15-second network timeout protection
+    # 1. Fetch RSS Feeds with strict 12-second network timeout protection
     for source, url in FEEDS.items():
         try:
-            r = requests.get(url, timeout=15, headers={"User-Agent": "Cumbria-EWS/2.6"})
+            r = requests.get(url, timeout=12, headers={"User-Agent": "Cumbria-EWS/2.7"})
             r.raise_for_status()
             feed = feedparser.parse(r.content)
             for entry in feed.entries[:4]:
@@ -300,13 +299,13 @@ def main():
     try:
         client = genai.Client(
             api_key=os.environ["GEMINI_API_KEY"],
-            http_options=types.HttpOptions(timeout=45000)
+            http_options=types.HttpOptions(timeout=20000)
         )
         response = None
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 response = client.models.generate_content(
-                    model="gemini-2.5-flash",
+                    model="gemini-3.5-flash-lite",
                     contents=payload,
                     config=types.GenerateContentConfig(
                         system_instruction=system_prompt,
@@ -315,9 +314,9 @@ def main():
                 )
                 break
             except Exception as api_err:
-                if attempt == 2:
+                if attempt == 1:
                     raise api_err
-                time.sleep(3 * (attempt + 1))
+                time.sleep(3)
 
         clean_json = response.text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         result = json.loads(clean_json)
@@ -345,4 +344,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-            
