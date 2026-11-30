@@ -16,6 +16,7 @@ CRITICAL SEVERITY & DECOUPLED WIND RULES:
 - NEVER trigger an alert based solely on Open-Meteo wind gust speeds. Coastal Sellafield wind is 29 miles away and must ONLY be evaluated as a plume trajectory factor during an active Sellafield/ONR nuclear or industrial incident. Inland severe wind alerts must be governed by official Met Office NW "Amber" or "Red" warnings, or active ENWL power cuts.
 - ONLY trigger automated weather alerts for Met Office "Amber" or "Red" severe weather warnings, OR if a Yellow warning is compounding directly with an active river surge, heavy upstream fell rainfall, or power failure.
 - Always respect hard physical tripwires (upstream fell rainfall >= 15mm/1h or >= 30mm/3h, river gauge thresholds, pressure < 965hPa, Kp-index >= 7.0, or active local power cuts).
+- DO NOT re-alert on an ongoing HIGH river or HEAVY rainfall reading in LIVE TELEMETRY if that same gauge was already triggered in RECENT 24H CONTEXT, unless the NEW INCOMING EVENTS contain a genuine new escalation (such as an official EA Flood Warning, a local power cut, or a new gauge crossing its threshold).
 
 THREAT SCORING RUBRIC (1-10 SCALE):
 Calculate a final threat score before deciding whether to alert:
