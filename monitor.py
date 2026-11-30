@@ -64,7 +64,7 @@ def get_telemetry_and_tripwires(state):
     hour_stamp = now_utc.strftime("%Y%m%d%H")
     six_hour_block = f"{now_utc.strftime('%Y%m%d')}-B{now_utc.hour // 6}"
 
-    # 1. Sellafield Plume Vector (Coastal) & CA13 0ZQ Inland Weather
+    # 1. Sellafield Plume Vector (Coastal) & CA13 Inland Weather
     url = (
         "https://api.open-meteo.com/v1/forecast"
         "?latitude=54.42,54.66&longitude=-3.50,-3.41"
@@ -88,10 +88,10 @@ def get_telemetry_and_tripwires(state):
 
         context.append(
             f"Sellafield Plume Vector (Coastal): {plume_status}\n"
-            f"CA13 0ZQ Inland Weather: Gusts {ck_gusts} mph, Pressure {ck_pressure} hPa"
+            f"CA13 Inland Weather: Gusts {ck_gusts} mph, Pressure {ck_pressure} hPa"
         )
         if ck_pressure < 965:
-            tripwires.append((f"TRIP-PRESS-{six_hour_block}", f"[TELEMETRY TRIPWIRE] Deep low pressure at CA13 0ZQ: {ck_pressure} hPa"))
+            tripwires.append((f"TRIP-PRESS-{six_hour_block}", f"[TELEMETRY TRIPWIRE] Deep low pressure at CA13: {ck_pressure} hPa"))
     except Exception:
         context.append("Weather sensor: Temporarily busy (will re-check in 15 mins)")
 
@@ -155,7 +155,7 @@ def get_telemetry_and_tripwires(state):
                         f"TRIP-RIVER-{st_id}-{six_hour_block}",
                         f"[RIVER SURGE TRIPWIRE] {name} has reached {val:.2f}m (Flood threshold: {threshold}m)"
                     ))
-                elif delta >= 0.20:
+                if delta >= 0.20:
                     tripwires.append((
                         f"TRIP-RISE-{st_id}-{hour_stamp}",
                         f"[RAPID RISE TRIPWIRE] {name} surged by +{delta:.2f}m in 15 mins (Current: {val:.2f}m)"
@@ -333,7 +333,7 @@ def main():
         if unseen_critical:
             fallback_msg = (
                 "WHAT IS HAPPENING:\n" + "\n".join(unseen_critical) +
-                f"\n\nRISK TO CA13 0ZQ (LIVE TELEMETRY):\n{telemetry}\n\n"
+                f"\n\nRISK TO CA13 (LIVE TELEMETRY):\n{telemetry}\n\n"
                 "WHAT TO DO NOW:\nCheck local conditions immediately (AI summary bypassed due to API timeout)."
             )
             send_ntfy(ntfy_topic, "⚠️ HomeGuard EWS Fail-Safe Alert", fallback_msg, priority="urgent")
