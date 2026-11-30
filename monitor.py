@@ -128,10 +128,10 @@ def get_telemetry_and_tripwires(state):
 
     # 3. Upstream & Town River Gauges (Verified 15-min Stage Measures & Velocity Tracking)
     stations = {
-        "Cocker (Scalehill Upstream)": ("751612", 0.97),
+        "Cocker (Scalehill Upstream)": ("751612", 1.40),
         "Bassenthwaite Lake (Castle Howe)": ("751020", 2.07),
         "Derwent (Kingfisher)": ("752020", 1.80),
-        "Derwent (Ouse Bridge)": ("751110", 2.10),
+        "Derwent (Ouse Bridge)": ("751110", 2.35),
         "River Cocker (Town)": ("751690", 1.80)
     }
     prev_levels = state.get("river_levels", {})
